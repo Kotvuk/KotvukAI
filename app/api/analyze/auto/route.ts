@@ -187,7 +187,7 @@ async function analyzeOne(
 
     const tierMark = pairTier.tier === 'grey' ? '🟡' : pairTier.tier === 'black' ? '⚫' : ''
 
-    if ((final.verdict === 'LONG' || final.verdict === 'SHORT') && final.confidence >= 62) {
+    if ((final.verdict === 'LONG' || final.verdict === 'SHORT') && final.confidence >= 55) {
       if (pairTier.tier === 'black') {
         const dir   = final.verdict === 'LONG' ? '📈' : '📉'
         const msg   = `${tierMark} <b>AUTO ${final.verdict}</b> ${pairFmt} ${tfLabel} ${dir}\n`

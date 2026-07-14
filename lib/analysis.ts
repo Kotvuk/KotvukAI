@@ -261,11 +261,11 @@ export async function fullAnalysis(
   const ctx        = getContext(market)
   const histCtx    = getHistory(memorySignals, globalLossPatterns)
 
-  const indResult = analyzeIndicators(candles)
-  const paResult  = analyzePriceAction(candles)
-  const drResult  = analyzeDerivatives(market.openInterestHist, market.longShortRatio, candles)
-  const vpResult  = analyzeVolumeProfile(candles)
-  const frResult  = analyzeFunding(market.fundingRate)
+  const indResult = analyzeIndicators(candles, { rsiLow: 25, rsiHigh: 75 })
+  const paResult  = analyzePriceAction(candles, { wickMult: 2.5 })
+  const drResult  = analyzeDerivatives(market.openInterestHist, market.longShortRatio, candles, { oiThreshold: 0.5, oiStrong: 1.5, lsHigh: 2.0, lsLow: 0.8 })
+  const vpResult  = analyzeVolumeProfile(candles, { lookback: 30, vwapBand: 0.02, valueAreaPct: 0.8 })
+  const frResult  = analyzeFunding(market.fundingRate, { thrExtreme: 0.2, thrHigh: 0.1, thrMid: 0.04, thrLowNeg: -0.02, thrExtremeNeg: -0.1 })
 
   const riskUsd = parseFloat((balance * riskPct / 100).toFixed(2))
   const atrPct  = market.atr14pct ?? marketCfg.defaultAtrPct
@@ -323,7 +323,11 @@ Reply with a single-line JSON:
   }
 
   const allMethods = [smcMethod, indResult, paResult, drResult, vpResult, frResult]
-  const consensus  = calcConsensus(allMethods, 3)
+  const consensusWeights: Record<string, number> = {
+    'SMC': 1.5, 'Indicators': 1.0, 'Price Action': 1.0,
+    'Derivatives': 1.5, 'Volume Profile': 0.5, 'Funding Rate': 0.5,
+  }
+  const consensus  = calcConsensus(allMethods, 3, consensusWeights)
 
   const consensusCtx = [
     '━━━ MULTI-METHOD ANALYSIS (6 methods) ━━━',

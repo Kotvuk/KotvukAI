@@ -250,7 +250,7 @@ export async function saveSignal(userId: number, data: Partial<Signal>, market: 
   return rows[0] as Signal
 }
 
-export const ENTRY_CONFIDENCE_THRESHOLD = 62
+export const ENTRY_CONFIDENCE_THRESHOLD = 55
 
 export async function getSignals(userId: number, limit = 100, offset = 0, market: Market = 'crypto', tradableOnly = false): Promise<Signal[]> {
   const rows = tradableOnly

@@ -498,27 +498,29 @@ export interface ConsensusResult {
   disagreeing: string[]
 }
 
-export function calcConsensus(methods: MethodResult[], threshold = 3): ConsensusResult {
-  const long  = methods.filter(m => m.signal === 'LONG')
-  const short = methods.filter(m => m.signal === 'SHORT')
-  const wait  = methods.filter(m => m.signal === 'WAIT')
-
-  const avgConfLong  = long.length  ? long.reduce((a, m) => a + m.confidence, 0) / long.length : 0
-  const avgConfShort = short.length ? short.reduce((a, m) => a + m.confidence, 0) / short.length : 0
+export function calcConsensus(methods: MethodResult[], threshold = 3, weights?: Record<string, number>): ConsensusResult {
+  let longW = 0, shortW = 0, waitW = 0
+  for (const m of methods) {
+    const w = weights?.[m.method] ?? 1
+    if (m.signal === 'LONG') longW += w
+    else if (m.signal === 'SHORT') shortW += w
+    else waitW += w
+  }
 
   let decision: 'LONG' | 'SHORT' | 'WAIT' = 'WAIT'
-
-  if (long.length >= threshold && long.length > short.length) {
-    decision = 'LONG'
-  } else if (short.length >= threshold && short.length > long.length) {
-    decision = 'SHORT'
-  }
+  if (longW >= threshold && longW > shortW) decision = 'LONG'
+  else if (shortW >= threshold && shortW > longW) decision = 'SHORT'
 
   const agreeing    = methods.filter(m => m.signal === decision).map(m => m.method)
   const disagreeing = methods.filter(m => m.signal !== decision && decision !== 'WAIT').map(m => m.method)
 
+  const long  = methods.filter(m => m.signal === 'LONG')
+  const short = methods.filter(m => m.signal === 'SHORT')
+  const avgConfLong  = long.length  ? long.reduce((a, m) => a + m.confidence, 0) / long.length : 0
+  const avgConfShort = short.length ? short.reduce((a, m) => a + m.confidence, 0) / short.length : 0
+
   return {
-    long: long.length, short: short.length, wait: wait.length,
+    long: longW, short: shortW, wait: waitW,
     threshold, decision, avgConfidenceLong: Math.round(avgConfLong),
     avgConfidenceShort: Math.round(avgConfShort),
     agreeing, disagreeing,

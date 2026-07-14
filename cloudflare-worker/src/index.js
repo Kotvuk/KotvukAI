@@ -62,7 +62,7 @@ async function runAnalysis(env, tfs) {
 
   const calls = []
   for (const tf of tfs) {
-    for (let batch = 0; batch < 4; batch++) {
+    for (let batch = 0; batch < 3; batch++) {
       calls.push({ url: `${base}/api/analyze/auto?secret=${secret}&batch=${batch}&tf=${tf}` })
     }
   }

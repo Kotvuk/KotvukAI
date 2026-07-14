@@ -10,7 +10,7 @@ export async function GET(req: NextRequest) {
   const accountType = req.nextUrl.searchParams.get('account') as 'user' | 'ai' | null
   const limit  = Math.min(500, Math.max(1, parseInt(req.nextUrl.searchParams.get('limit')  || '200')))
   const offset = Math.max(0, parseInt(req.nextUrl.searchParams.get('offset') || '0'))
-  const trades = await getTrades(user.id, accountType ?? undefined, limit, offset)
+  const trades = await getTrades(user.id, accountType ?? undefined, limit, offset, 'crypto')
   return NextResponse.json({ ok: true, trades })
 }
 

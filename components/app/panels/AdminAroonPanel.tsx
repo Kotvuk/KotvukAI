@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { fmtAlmaty } from '@/lib/fmt'
+import { fmtLocal } from '@/lib/fmt'
 
 interface AdminAroonSignal {
   id: number
@@ -69,12 +69,12 @@ export default function AdminAroonPanel() {
               const trend4 = readAroonValue(signal, 'trend4')
               return (
                 <tr key={signal.id}>
-                  <td style={{ whiteSpace: 'nowrap' }}>{fmtAlmaty(signal.created_at)}</td>
+                  <td style={{ whiteSpace: 'nowrap' }}>{fmtLocal(signal.created_at)}</td>
                   <td>{displaySymbol(signal.symbol)}</td>
                   <td>{signal.timeframe}</td>
                   <td><span className={`tag tag-${signal.direction === 'LONG' ? 'long' : 'short'}`}>{signal.direction}</span></td>
                   <td>{signed(trend4)}</td>
-                  <td style={{ whiteSpace: 'nowrap' }}>{fmtAlmaty(signal.entry_open_at)}</td>
+                  <td style={{ whiteSpace: 'nowrap' }}>{fmtLocal(signal.entry_open_at)}</td>
                   <td style={{ fontSize: '.56rem', color: signal.trade_id ? 'var(--cyan)' : 'var(--dim)' }}>{tradeState(signal)}</td>
                   <td style={{ fontSize: '.56rem', color: 'var(--muted)' }}>{signal.strategy_version}</td>
                 </tr>

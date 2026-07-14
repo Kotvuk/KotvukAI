@@ -3,10 +3,11 @@ import { useEffect, useState } from 'react'
 import { useAuth } from '@/contexts/AuthContext'
 import { useLang } from '@/contexts/LangContext'
 import { useTheme } from '@/contexts/ThemeContext'
+import Logo from '@/components/app/Logo'
 
 interface Ticker { price: string; change: string; up: boolean }
 
-const SYMS = [
+const CRYPTO_SYMS = [
   { k: 'btc', sym: 'BTCUSDT', label: 'BTC' },
   { k: 'eth', sym: 'ETHUSDT', label: 'ETH' },
   { k: 'sol', sym: 'SOLUSDT', label: 'SOL' },
@@ -19,6 +20,7 @@ export default function Header() {
   const { theme, toggle } = useTheme()
   const [time, setTime] = useState('')
   const [tickers, setTickers] = useState<Record<string, Ticker>>({})
+  const syms = CRYPTO_SYMS
 
   useEffect(() => {
     const tick = () => setTime(new Date().toLocaleTimeString(lang, { timeZone: 'Asia/Almaty', hour: '2-digit', minute: '2-digit', second: '2-digit' }))
@@ -34,11 +36,11 @@ export default function Header() {
         if (!r.ok) return
         const data: Record<string, { price: number; change: number }> = await r.json()
         const next: Record<string, Ticker> = {}
-        for (const { k, sym } of SYMS) {
+        for (const { k, sym } of syms) {
           const d = data[sym]
           if (!d) continue
           next[k] = {
-            price: '$' + d.price.toLocaleString('en', { maximumFractionDigits: 2 }),
+            price: '$' + d.price.toLocaleString('en', { maximumFractionDigits: 4 }),
             change: (d.change >= 0 ? '+' : '') + d.change.toFixed(2) + '%',
             up: d.change >= 0,
           }
@@ -46,6 +48,7 @@ export default function Header() {
         setTickers(next)
       } catch {}
     }
+    setTickers({})
     fetchTickers()
     const iv = setInterval(fetchTickers, 15000)
     return () => clearInterval(iv)
@@ -54,11 +57,10 @@ export default function Header() {
   return (
     <div id="hdr">
       <div className="logo">
-        <div className="logo-mark" />
-        <span className="logo-text">{t('app_name')}</span>
+        <Logo />
       </div>
       <div className="ticker">
-        {SYMS.map(({ k, label }) => (
+        {syms.map(({ k, label }) => (
           <div key={k} className="tick">
             <span className="tick-sym">{label}</span>
             <span className="tick-price">{tickers[k]?.price || '—'}</span>

@@ -1,7 +1,7 @@
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 import { NextRequest, NextResponse } from 'next/server'
-import { getAllPendingSignals, getAllPendingTrades, getAllOpenTrades, expireOldSignals, setSignalOutcome, activateTrade, cancelTrade, closeTrade, adjustBalance, createNotification, getUserById, normalizeTf, getMarketTrend, sql } from '@/lib/db'
+import { getAllPendingSignals, getAllPendingTrades, getAllOpenTrades, getOpenTradesWithoutEntry, patchTradeEntryPrice, expireOldSignals, setSignalOutcome, activateTrade, cancelTrade, closeTrade, adjustBalance, createNotification, getUserById, normalizeTf, getMarketTrend, sql } from '@/lib/db'
 import { calculateAroonTradeExit, formatAroonTradeExitMessage, formatAroonTradeExitNotification, isAroonAutoTrade } from '@/lib/aroon-admin'
 import { sendTelegram, sendTelegramToUser } from '@/lib/telegram'
 
@@ -10,7 +10,7 @@ const INTERVAL_MS: Record<string, number> = {
   '1h': 3_600_000, '4h': 14_400_000, '1d': 86_400_000,
 }
 
-async function fetchCandles(sym: string, sinceMs: number, interval = '1h'): Promise<{ candles: { high: number; low: number; openTime: number }[]; startMs: number }> {
+async function fetchCandles(sym: string, sinceMs: number, interval = '1h'): Promise<{ candles: { openTime: number; open: number; high: number; low: number; close: number }[]; startMs: number }> {
   const candleMs = INTERVAL_MS[interval] ?? 3_600_000
   const startMs = Math.max(sinceMs, Date.now() - 196 * candleMs)
   const url = `https://fapi.binance.com/fapi/v1/klines?symbol=${sym}&interval=${interval}&startTime=${startMs}&limit=200`
@@ -21,7 +21,7 @@ async function fetchCandles(sym: string, sinceMs: number, interval = '1h'): Prom
     clearTimeout(t)
     if (!res.ok) return { candles: [], startMs }
     const raw: number[][] = await res.json()
-    return { candles: raw.map(c => ({ openTime: Number(c[0]), high: parseFloat(String(c[2])), low: parseFloat(String(c[3])) })), startMs }
+    return { candles: raw.map(c => ({ openTime: Number(c[0]), open: parseFloat(String(c[1])), high: parseFloat(String(c[2])), low: parseFloat(String(c[3])), close: parseFloat(String(c[4])) })), startMs }
   } catch {
     return { candles: [], startMs }
   }
@@ -58,13 +58,22 @@ function groupBySymbolTf<T extends { pair: string; timeframe?: string | null }>(
 }
 
 function scanTpSl(
-  slice: { high: number; low: number }[],
+  slice: { high: number; low: number; open?: number; close?: number }[],
   tp: number, sl: number, isLong: boolean,
+  slFirst = false,
 ): 'tp' | 'sl' | null {
-  for (const c of slice) {
-    const hitTp = isLong ? c.high >= tp : c.low  <= tp
-    const hitSl = isLong ? c.low  <= sl : c.high >= sl
-    if (hitTp && hitSl) return 'sl'
+  for (let i = 0; i < slice.length; i++) {
+    const c = slice[i]
+    const hitTp = isLong ? c.high >= tp : c.low <= tp
+    const hitSl = isLong ? c.low <= sl : c.high >= sl
+    if (hitTp && hitSl) {
+      if (slFirst) return 'sl'
+      const next = slice[i + 1]
+      if (next && next.open != null && next.close != null) {
+        return (isLong ? next.close > next.open : next.close < next.open) ? 'tp' : 'sl'
+      }
+      return 'sl'
+    }
     if (hitTp) return 'tp'
     if (hitSl) return 'sl'
   }
@@ -161,7 +170,9 @@ export async function GET(req: NextRequest) {
         const outcome: 'win' | 'loss' = hit === 'tp' ? 'win' : 'loss'
         const hitPrice = hit === 'tp' ? tp : sl
         const diff     = isLong ? hitPrice - entry : entry - hitPrice
-        const pnlPct   = parseFloat(((diff / entry) * leverage * 100).toFixed(2))
+        const pnlPctGross = (diff / entry) * leverage * 100
+        const commission  = 0.0004 * 2 * leverage * 100
+        const pnlPct   = parseFloat((pnlPctGross - commission).toFixed(2))
 
         const outcomeRows = await setSignalOutcome(signal.id, outcome, pnlPct, signal.user_id)
         if (!outcomeRows.length) continue
@@ -170,7 +181,7 @@ export async function GET(req: NextRequest) {
           SELECT id, amount FROM trades
           WHERE user_id = ${signal.user_id} AND pair = ${signal.pair}
             AND account_type = 'ai' AND status = 'pending'
-            AND (created_at < ${signal.created_at} OR expires_at < NOW())
+            AND (signal_id = ${signal.id} OR expires_at < NOW())
             AND created_at > NOW() - INTERVAL '8 days'
         `
         for (const t of staleLimitTrades) {
@@ -255,6 +266,17 @@ export async function GET(req: NextRequest) {
     }
   }
 
+  const nullEntryTrades = await getOpenTradesWithoutEntry()
+  if (nullEntryTrades.length) {
+    const nullSyms = Array.from(new Set(nullEntryTrades.map(t => t.pair.replace('/', ''))))
+    const nullPrices = await fetchPrices(nullSyms)
+    for (const t of nullEntryTrades) {
+      const sym = t.pair.replace('/', '')
+      const p = nullPrices[sym]
+      if (p) await patchTradeEntryPrice(t.id, p)
+    }
+  }
+
   const openTrades = await getAllOpenTrades()
 
   if (openTrades.length) {
@@ -283,12 +305,12 @@ export async function GET(req: NextRequest) {
         const slice        = candles.slice(startIdx)
         if (!slice.length) continue
 
-        const hit = scanTpSl(slice, tp, sl, isLong)
+        const aroonTrade = isAroonAutoTrade(trade)
+        const hit = scanTpSl(slice, tp, sl, isLong, aroonTrade)
         if (!hit) continue
 
-        const hitPrice = hit === 'tp' ? tp : sl
-        const aroonTrade = isAroonAutoTrade(trade)
-        const aroonExit = aroonTrade
+        const hitPrice    = hit === 'tp' ? tp : sl
+        const aroonExit    = aroonTrade
           ? calculateAroonTradeExit({
               direction: isLong ? 'LONG' : 'SHORT',
               entryPrice: entry,
@@ -296,10 +318,12 @@ export async function GET(req: NextRequest) {
               leverage: lev,
             }, hitPrice)
           : null
-        const diff     = isLong ? hitPrice - entry : entry - hitPrice
-        const pnlPct   = aroonExit ? aroonExit.pnlPct : parseFloat(((diff / entry) * lev * 100).toFixed(2))
-        const pnlUsd   = aroonExit ? aroonExit.pnlUsd : parseFloat(((amount * pnlPct) / 100).toFixed(2))
-        const exitPrice = aroonExit ? aroonExit.executedExitPrice : hitPrice
+        const diff        = isLong ? hitPrice - entry : entry - hitPrice
+        const pnlPctGross = (diff / entry) * lev * 100
+        const commission  = 0.0004 * 2 * lev * 100
+        const pnlPct      = aroonExit ? aroonExit.pnlPct : parseFloat((pnlPctGross - commission).toFixed(2))
+        const pnlUsd      = aroonExit ? aroonExit.pnlUsd : parseFloat(((amount * pnlPct) / 100).toFixed(2))
+        const exitPrice   = aroonExit ? aroonExit.executedExitPrice : hitPrice
 
         const wasClosed = await closeTrade(trade.id, trade.user_id, pnlUsd, pnlPct, exitPrice)
         if (!wasClosed) continue

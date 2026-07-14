@@ -146,7 +146,6 @@ async function analyzeOne(
     const recentSignal = await sql`
       SELECT id FROM signals
       WHERE user_id = ${userId} AND pair = ${pairFmt}
-        AND timeframe IN (${interval}, ${tfLabel})
         AND created_at > NOW() - INTERVAL '6 hours'
       LIMIT 1
     `
@@ -170,7 +169,7 @@ async function analyzeOne(
       return { ok: true, verdict: 'SKIP', confidence: 45, error: 'groq fallback skipped' }
     }
 
-    await saveSignal(userId, {
+    const signal = await saveSignal(userId, {
       pair: pairFmt, timeframe: tfLabel,
       final_verdict:    final.verdict,
       final_confidence: final.confidence,
@@ -189,7 +188,7 @@ async function analyzeOne(
 
     const tierMark = pairTier.tier === 'grey' ? '🟡' : pairTier.tier === 'black' ? '⚫' : ''
 
-    if ((final.verdict === 'LONG' || final.verdict === 'SHORT') && final.confidence >= 50) {
+    if ((final.verdict === 'LONG' || final.verdict === 'SHORT') && final.confidence >= 55) {
       if (pairTier.tier === 'black') {
         const dir   = final.verdict === 'LONG' ? '📈' : '📉'
         const msg   = `${tierMark} <b>AUTO ${final.verdict}</b> ${pairFmt} ${tfLabel} ${dir}\n`
@@ -251,7 +250,7 @@ async function analyzeOne(
       const isLimit     = final.entry_type === 'limit'
       const expiresAt   = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
 
-      let marketEntry = final.entry_price || null
+      let marketEntry = final.entry_price || market.price || null
       if (!isLimit && !marketEntry) {
         try {
           const pr = await fetch(`https://fapi.binance.com/fapi/v1/ticker/price?symbol=${sym}`, { signal: AbortSignal.timeout(4000), cache: 'no-store' })
@@ -259,6 +258,7 @@ async function analyzeOne(
           if (pd.price) marketEntry = parseFloat(pd.price)
         } catch {}
       }
+      if (!isLimit && !marketEntry) marketEntry = market.price || null
 
       const createdTrade = await createAiTradeWithReservedBalance(userId, {
         pair:        pairFmt,
@@ -274,6 +274,7 @@ async function analyzeOne(
         status:      isLimit ? 'pending' : 'open',
         expires_at:  isLimit ? expiresAt.toISOString() : null,
         timeframe:   interval,
+        signal_id:   signal.id,
       })
       if (!createdTrade) return { ok: true, verdict: final.verdict, confidence: final.confidence }
 
@@ -323,7 +324,7 @@ export async function GET(req: NextRequest) {
   const userWatchlist = await getUserWatchlist(Number(user.id))
   const rawList: string[] = (userWatchlist?.length ? userWatchlist : DEFAULT_WATCHLIST)
     .filter(s => !BAD_PAIRS.has(s))
-  const watchlist = (await priceSortedWatchlist(rawList)).slice(0, 24)
+  const watchlist = (await priceSortedWatchlist(rawList)).slice(0, 13)
   const batchIndex = parseInt(req.nextUrl.searchParams.get('batch') || '0', 10)
   const batchSize  = 6
   const start      = batchIndex * batchSize

@@ -948,8 +948,23 @@ export async function initDB() {
       created_at TIMESTAMPTZ DEFAULT NOW()
     )
   `
-  await sql`ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS cryptomus_subscription_id TEXT`
-  await sql`ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS cryptomus_order_id TEXT`
+  await sql`
+    CREATE TABLE IF NOT EXISTS payments (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER REFERENCES users(id) NOT NULL,
+      tier TEXT NOT NULL,
+      amount_usd NUMERIC NOT NULL,
+      network TEXT NOT NULL,
+      wallet_address TEXT NOT NULL,
+      status TEXT DEFAULT 'pending',
+      tx_hash TEXT,
+      comment TEXT,
+      verified_at TIMESTAMPTZ,
+      expires_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    )
+  `
+  await sql`ALTER TABLE payments ADD COLUMN IF NOT EXISTS comment TEXT`
   await sql`
     CREATE TABLE IF NOT EXISTS level_alerts (
       id SERIAL PRIMARY KEY,

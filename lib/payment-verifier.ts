@@ -5,7 +5,7 @@ type VerifyResult = { ok: boolean; amount?: number; error?: string }
 async function verifyTrc20(txHash: string, expectedAddress: string, expectedAmount: number): Promise<VerifyResult> {
   try {
     const r = await fetch(`https://apilist.tronscanapi.com/api/transaction-info?hash=${txHash}`, {
-      headers: { 'TRON-PRO-API-KEY': '' },
+      headers: { 'TRON-PRO-API-KEY': process.env.TRONSCAN_API_KEY || '' },
     })
     const data = await r.json()
     if (!data.confirmed) return { ok: false, error: 'Transaction not confirmed' }

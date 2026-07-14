@@ -19,7 +19,7 @@ interface PendingPayment { paymentId: number; address: string; amount: string; n
 const TIER_PRICES_UI: Record<string, { price: string; period: string }> = {
   starter: { price: '$49.90',  period: '/мес' },
   pro:     { price: '$149.90', period: '/мес' },
-  elite:   { price: '$399.90', period: '/год' },
+  elite:   { price: '$399.90', period: '/мес' },
 }
 
 const NETWORKS = [
@@ -44,6 +44,8 @@ export default function SettingsPanel() {
   const [selectedNetwork, setSelectedNetwork] = useState('trc20')
   const [pendingPayment, setPendingPayment]   = useState<PendingPayment | null>(null)
   const [txHash, setTxHash]             = useState('')
+  const [paymentComment, setPaymentComment] = useState('')
+  const [paymentHistory, setPaymentHistory] = useState<Array<{id: number; tier: string; amount_usd: string; network: string; status: string; comment: string | null; created_at: string}>>([])
   const [verifying, setVerifying]       = useState(false)
   const [aiBalance, setAiBalance]       = useState(1000)
   const [aiTradeAmount, setAiTradeAmount] = useState(100)
@@ -71,6 +73,10 @@ export default function SettingsPanel() {
 
     fetch('/api/subscription').then(r => r.json()).then(d => {
       if (d.ok) setSub({ tier: d.subscription.tier, analyses_today: d.analyses_today, remaining: d.remaining, limit: d.limit })
+    }).catch(() => {})
+
+    fetch('/api/billing/history').then(r => r.json()).then(d => {
+      if (d.ok) setPaymentHistory(d.payments || [])
     }).catch(() => {})
   }, [user])
 
@@ -102,7 +108,7 @@ export default function SettingsPanel() {
     try {
       const r = await fetch('/api/billing/checkout', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tier, network: selectedNetwork }),
+        body: JSON.stringify({ tier, network: selectedNetwork, comment: paymentComment || undefined }),
       })
       const d = await r.json()
       if (d.ok) {
@@ -126,6 +132,7 @@ export default function SettingsPanel() {
         showToast('Оплата подтверждена!')
         setPendingPayment(null)
         setTxHash('')
+        setPaymentComment('')
         fetch('/api/subscription').then(r => r.json()).then(d => {
           if (d.ok) setSub({ tier: d.subscription.tier, analyses_today: d.analyses_today, remaining: d.remaining, limit: d.limit })
         }).catch(() => {})
@@ -214,6 +221,18 @@ export default function SettingsPanel() {
                 }}>{n.label}</button>
               ))}
             </div>
+          </div>
+
+          <div style={{ marginBottom: 10 }}>
+            <div style={{ fontSize: '.6rem', color: 'var(--dim)', marginBottom: 6 }}>Комментарий к оплате (необязательно):</div>
+            <textarea
+              className="fi"
+              value={paymentComment}
+              onChange={e => setPaymentComment(e.target.value)}
+              placeholder="Ваш комментарий к подписке"
+              rows={2}
+              style={{ resize: 'vertical', fontSize: '.6rem' }}
+            />
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8, marginBottom: 12 }}>
@@ -307,7 +326,7 @@ export default function SettingsPanel() {
                   {verifying ? 'Проверка...' : 'Подтвердить оплату'}
                 </button>
                 <button
-                  onClick={() => { setPendingPayment(null); setTxHash('') }}
+                  onClick={() => { setPendingPayment(null); setTxHash(''); setPaymentComment('') }}
                   style={{
                     background: 'transparent', border: '1px solid var(--border)',
                     color: 'var(--dim)', padding: '7px 14px', borderRadius: 5,
@@ -320,6 +339,68 @@ export default function SettingsPanel() {
             </div>
           )}
         </div>
+
+        {sub && sub.tier !== 'free' && (
+          <div className="sb2">
+            <div className="st">Возврат средств</div>
+            <p style={{ fontSize: '.6rem', color: 'var(--dim)', marginBottom: 10 }}>
+              Для запроса возврата напишите на почту администратора. Укажите адрес кошелька для возврата, причину и комментарий, который вы оставляли при оформлении подписки.
+            </p>
+            <button
+              onClick={() => {
+                const adminEmail = 'kotvukai@gmail.com'
+                const subject = encodeURIComponent(`Запрос на возврат — ${(sub.tier || '').charAt(0).toUpperCase() + (sub.tier || '').slice(1)} Plan`)
+                const body = encodeURIComponent(
+                  `Здравствуйте!\n\nПрошу оформить возврат средств.\n\nТариф: ${(sub.tier || '').charAt(0).toUpperCase() + (sub.tier || '').slice(1)}\nEmail аккаунта: ${email || ''}\n\nАдрес кошелька для возврата: [укажите адрес]\nСеть: [TRC20 / ERC20 / BEP20 / APT / SOL / TON]\nПричина возврата: [укажите причину]\nКомментарий при оформлении подписки: [укажите комментарий]\n\nС уважением`
+                )
+                window.open(`mailto:${adminEmail}?subject=${subject}&body=${body}`, '_blank')
+              }}
+              style={{
+                width: '100%', background: 'transparent', border: '1px solid var(--short)',
+                color: 'var(--short)', borderRadius: 6, padding: '8px 0',
+                fontSize: '.62rem', fontWeight: 600, cursor: 'pointer',
+              }}
+            >
+              Запросить возврат
+            </button>
+          </div>
+        )}
+
+        {paymentHistory.length > 0 && (
+          <div className="sb2">
+            <div className="st">История платежей</div>
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', fontSize: '.58rem', borderCollapse: 'collapse' }}>
+                <thead>
+                  <tr style={{ borderBottom: '1px solid var(--border)', color: 'var(--dim)' }}>
+                    <th style={{ padding: '6px 8px', textAlign: 'left', fontWeight: 600 }}>Дата</th>
+                    <th style={{ padding: '6px 8px', textAlign: 'left', fontWeight: 600 }}>Тариф</th>
+                    <th style={{ padding: '6px 8px', textAlign: 'right', fontWeight: 600 }}>Сумма</th>
+                    <th style={{ padding: '6px 8px', textAlign: 'center', fontWeight: 600 }}>Статус</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {paymentHistory.map(p => (
+                    <tr key={p.id} style={{ borderBottom: '1px solid var(--line2)' }}>
+                      <td style={{ padding: '6px 8px', color: 'var(--dim)' }}>{new Date(p.created_at).toLocaleDateString('ru')}</td>
+                      <td style={{ padding: '6px 8px', fontWeight: 600 }}>{p.tier.charAt(0).toUpperCase() + p.tier.slice(1)}</td>
+                      <td style={{ padding: '6px 8px', textAlign: 'right' }}>${p.amount_usd}</td>
+                      <td style={{ padding: '6px 8px', textAlign: 'center' }}>
+                        <span style={{
+                          padding: '2px 8px', borderRadius: 4, fontSize: '.55rem', fontWeight: 600,
+                          background: p.status === 'confirmed' ? '#30d15822' : p.status === 'pending' ? '#ffd60a22' : '#ff453a22',
+                          color: p.status === 'confirmed' ? '#30d158' : p.status === 'pending' ? '#ffd60a' : '#ff453a',
+                        }}>
+                          {p.status === 'confirmed' ? 'Оплачено' : p.status === 'pending' ? 'Ожидание' : 'Истёк'}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
 
         <div className="sb2">
           <div className="st">{t('ai_trading_title')}</div>

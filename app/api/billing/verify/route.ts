@@ -52,8 +52,9 @@ export async function POST(req: NextRequest) {
       WHERE id = ${paymentId}
     `
 
-    const eliteExpiry = payment.tier === 'elite' ? new Date(Date.now() + 365 * 24 * 60 * 60 * 1000) : undefined
-    await updateSubscriptionTier(dbUser.id, payment.tier, eliteExpiry)
+    const expiry = new Date()
+    expiry.setMonth(expiry.getMonth() + 1)
+    await updateSubscriptionTier(dbUser.id, payment.tier, expiry)
 
     const networkLabel = NETWORK_LABELS[payment.network] || payment.network.toUpperCase()
     const shortTx = txHash.length > 20 ? txHash.slice(0, 10) + '...' + txHash.slice(-6) : txHash

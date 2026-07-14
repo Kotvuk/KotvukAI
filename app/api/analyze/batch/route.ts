@@ -3,7 +3,8 @@ export const maxDuration = 60
 import { NextRequest, NextResponse } from 'next/server'
 import { fullAnalysis, calcMarketData, type Candle } from '@/lib/analysis'
 import { calcEnhancedSMC } from '@/lib/smc'
-import { sql, saveSignal, createTrade, createNotification, getPairTier, adjustBalance, type User } from '@/lib/db'
+import { saveSignal, createTrade, createNotification, getPairTier, adjustBalance } from '@/lib/db'
+import { getExactAdminUser } from '@/lib/admin-access'
 
 
 const HTF_MAP: Record<string, string> = {
@@ -26,12 +27,8 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'Only in dev' }, { status: 403 })
   }
 
-  const adminEmail = process.env.ADMIN_EMAILS?.split(',')[0]?.trim()
-  if (!adminEmail) return NextResponse.json({ error: 'ADMIN_EMAILS not set' }, { status: 500 })
-
-  const users = await sql`SELECT * FROM users WHERE email = ${adminEmail} LIMIT 1`
-  if (!users.length) return NextResponse.json({ error: `User not found: ${adminEmail}` }, { status: 404 })
-  const user = users[0] as User
+  const user = await getExactAdminUser()
+  if (!user) return NextResponse.json({ error: 'Exact admin user not found' }, { status: 404 })
 
   const url      = new URL(req.url)
   const sym      = (url.searchParams.get('pair') || 'BTCUSDT').toUpperCase()

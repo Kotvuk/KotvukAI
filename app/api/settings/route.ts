@@ -26,13 +26,13 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const user = await getUser(req)
   if (!user) return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 })
-  const { nickname, email, lang, ai_max_leverage, ai_trade_amount, telegram_chat_id, signal_direction } = await req.json()
+  const { nickname, lang, ai_max_leverage, ai_trade_amount, telegram_chat_id, signal_direction } = await req.json()
 
   const leverage    = ai_max_leverage   != null ? Math.max(1, Math.min(125, Number(ai_max_leverage))) : undefined
   const tradeAmount = ai_trade_amount   != null ? Math.max(1, Math.min(1_000_000, Number(ai_trade_amount))) : undefined
   const direction   = ['long','short','both'].includes(signal_direction) ? signal_direction : undefined
 
-  await updateUserSettings(user.id, { nickname, email, lang, ai_max_leverage: leverage, ai_trade_amount: tradeAmount, signal_direction: direction })
+  await updateUserSettings(user.id, { nickname, lang, ai_max_leverage: leverage, ai_trade_amount: tradeAmount, signal_direction: direction })
 
   if (telegram_chat_id !== undefined) {
     const raw = String(telegram_chat_id || '').trim()

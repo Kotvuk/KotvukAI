@@ -1,14 +1,11 @@
 export const dynamic = 'force-dynamic'
 import { NextRequest, NextResponse } from 'next/server'
-import { getUser } from '@/lib/auth-helper'
+import { requireExactAdmin } from '@/lib/admin-access'
 import { sql } from '@/lib/db'
 
 export async function GET(req: NextRequest) {
-  const user = await getUser(req)
-  if (!user) return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 })
-
-  const adminEmails = (process.env.ADMIN_EMAILS || '').split(',').map(e => e.trim().toLowerCase())
-  if (!adminEmails.includes((user.email || '').toLowerCase())) {
+  const admin = await requireExactAdmin(req)
+  if (!admin) {
     return NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 })
   }
 
@@ -20,7 +17,7 @@ export async function GET(req: NextRequest) {
       u.email
     FROM signals s
     JOIN users u ON u.id = s.user_id
-    WHERE u.email = ANY(${adminEmails})
+    WHERE u.firebase_uid = ${admin.firebase_uid}
       AND s.created_at > NOW() - INTERVAL '48 hours'
     ORDER BY s.created_at DESC
     LIMIT 100

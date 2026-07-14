@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react'
 import { useLang } from '@/contexts/LangContext'
 import { fmtAlmaty } from '@/lib/fmt'
+import AdminAroonPanel from '@/components/app/panels/AdminAroonPanel'
 
 interface Signal {
   id: number; pair: string; timeframe: string
@@ -33,7 +34,7 @@ function timeAgo(mins: number | null, justNow: string, mAgo: string, hAgo: strin
   return `${Math.round(mins / 60)}${hAgo}`
 }
 
-export default function DashPanel() {
+export default function DashPanel({ isAdmin = false }: { isAdmin?: boolean }) {
   const { t } = useLang()
   const [stats, setStats] = useState<{
     total: number; resolved: number; win_rate: number | null; avg_confidence: number | null; avg_pnl_pct: string | null
@@ -169,6 +170,7 @@ export default function DashPanel() {
           )}
         </div>
       )}
+      {isAdmin && <AdminAroonPanel />}
     </div>
   )
 }

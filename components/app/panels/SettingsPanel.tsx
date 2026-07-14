@@ -55,12 +55,11 @@ export default function SettingsPanel() {
   }, [user])
 
   async function save() {
-    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { showToast(t('invalid_email'), 'err'); return }
     if (pass && pass !== pass2) { showToast(t('passwords_no_match'), 'err'); return }
     try {
       const r = await fetch('/api/settings', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ nickname, email, lang, ai_trade_amount: aiTradeAmount, ai_max_leverage: aiLeverage, telegram_chat_id: tgChatId, signal_direction: signalDir }),
+        body: JSON.stringify({ nickname, lang, ai_trade_amount: aiTradeAmount, ai_max_leverage: aiLeverage, telegram_chat_id: tgChatId, signal_direction: signalDir }),
       })
       const d = await r.json()
       if (!d.ok) { showToast(d.error || t('error'), 'err'); return }
@@ -327,7 +326,7 @@ export default function SettingsPanel() {
             <div className="ff full"><label className="fl">{t('nickname')}</label>
               <input type="text" className="fi" value={nickname} onChange={e => setNickname(e.target.value)} placeholder="username" /></div>
             <div className="ff full"><label className="fl">{t('email')}</label>
-              <input type="email" className="fi" value={email} onChange={e => setEmail(e.target.value)} placeholder="user@example.com" /></div>
+              <input type="email" className="fi" value={email} readOnly /></div>
           </div>
         </div>
 

@@ -1,20 +1,10 @@
 export const dynamic = 'force-dynamic'
 import { NextRequest, NextResponse } from 'next/server'
-import { getUser } from '@/lib/auth-helper'
+import { requireExactAdmin } from '@/lib/admin-access'
 import { getAllUsersWithSubscriptions, getAdminStats, updateSubscriptionTier, deleteUserById } from '@/lib/db'
 
-const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || 'kotvukai@gmail.com')
-  .split(',').map(e => e.trim().toLowerCase())
-
-async function requireAdmin(req: NextRequest) {
-  const user = await getUser(req)
-  if (!user) return null
-  if (!ADMIN_EMAILS.includes((user.email || '').toLowerCase())) return null
-  return user
-}
-
 export async function GET(req: NextRequest) {
-  const admin = await requireAdmin(req)
+  const admin = await requireExactAdmin(req)
   if (!admin) return NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 })
 
   const [users, stats] = await Promise.all([
@@ -25,7 +15,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function PATCH(req: NextRequest) {
-  const admin = await requireAdmin(req)
+  const admin = await requireExactAdmin(req)
   if (!admin) return NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 })
 
   const { user_id, tier, expires_at } = await req.json()
@@ -38,7 +28,7 @@ export async function PATCH(req: NextRequest) {
 }
 
 export async function DELETE(req: NextRequest) {
-  const admin = await requireAdmin(req)
+  const admin = await requireExactAdmin(req)
   if (!admin) return NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 })
 
   const { user_id } = await req.json()

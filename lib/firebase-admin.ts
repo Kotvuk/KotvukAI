@@ -21,12 +21,15 @@ function getAdminAuth(): Auth {
   return _adminAuth
 }
 
-export const adminAuth = { getUser: (uid: string) => getAdminAuth().getUser(uid) }
+export const adminAuth = {
+  getUser: (uid: string) => getAdminAuth().getUser(uid),
+  getUserByEmail: (email: string) => getAdminAuth().getUserByEmail(email),
+}
 
-export async function verifyToken(token: string): Promise<{ uid: string; email: string } | null> {
+export async function verifyToken(token: string): Promise<{ uid: string; email: string; emailVerified: boolean } | null> {
   try {
     const decoded = await getAdminAuth().verifyIdToken(token)
-    return { uid: decoded.uid, email: decoded.email || '' }
+    return { uid: decoded.uid, email: decoded.email || '', emailVerified: decoded.email_verified === true }
   } catch {
     return null
   }

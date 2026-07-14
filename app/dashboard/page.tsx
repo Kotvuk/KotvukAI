@@ -17,7 +17,7 @@ const SettingsPanel= dynamic(() => import('@/components/app/panels/SettingsPanel
 const AiChat           = dynamic(() => import('@/components/app/AiChat'),              { ssr: false })
 const OnboardingModal  = dynamic(() => import('@/components/app/OnboardingModal'),    { ssr: false })
 
-const ADMIN_EMAIL = (process.env.NEXT_PUBLIC_ADMIN_EMAIL || 'kotvukai@gmail.com').toLowerCase()
+const ADMIN_EMAIL = 'kotvukai@gmail.com'
 
 type Panel = 'dash' | 'ai' | 'trades' | 'news' | 'notifs' | 'history' | 'settings'
 
@@ -68,7 +68,7 @@ export default function DashboardPage() {
 
   if (!loading && !user) return null
 
-  const isAdmin = ADMIN_EMAIL && ADMIN_EMAIL === (user?.email || '').toLowerCase()
+  const isAdmin = Boolean(ADMIN_EMAIL && ADMIN_EMAIL === (user?.email || '').toLowerCase())
 
   const navItems: { id: Panel; label: string; icon: React.ReactNode; dot?: boolean }[] = [
     {
@@ -162,7 +162,7 @@ export default function DashboardPage() {
         </nav>
 
         <div id="content">
-          {active === 'dash'     && <DashPanel />}
+          {active === 'dash'     && <DashPanel isAdmin={isAdmin} />}
 
           {aiMounted && (
             <AiPanel

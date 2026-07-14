@@ -6,6 +6,7 @@ import { calcEnhancedSMC } from '@/lib/smc'
 import { sql, saveSignal, createTrade, createNotification, getUserWatchlist, getSignalsForPair, getGlobalLossPatterns, getPairTier, adjustBalance, type User } from '@/lib/db'
 import { sendTelegram, sendTelegramToUser } from '@/lib/telegram'
 import { DEFAULT_WATCHLIST, BAD_PAIRS } from '@/lib/pairs'
+import { getExactAdminUser } from '@/lib/admin-access'
 
 function isAllowedTradingTime(): boolean {
   const now = new Date()
@@ -307,14 +308,8 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
-  const adminEmail = process.env.ADMIN_EMAILS?.split(',')[0]?.trim()
-  if (!adminEmail) return NextResponse.json({ error: 'ADMIN_EMAILS not set' }, { status: 500 })
-
-  const users = await sql`SELECT * FROM users WHERE email = ${adminEmail} LIMIT 1`
-  if (!users.length) {
-    return NextResponse.json({ error: `User not found: ${adminEmail}` }, { status: 404 })
-  }
-  const user = users[0] as User
+  const user = await getExactAdminUser()
+  if (!user) return NextResponse.json({ error: 'Exact admin user not found' }, { status: 404 })
 
   if (user.auto_analyze_paused) {
     return NextResponse.json({ ok: true, message: 'Auto-analysis is paused', paused: true })

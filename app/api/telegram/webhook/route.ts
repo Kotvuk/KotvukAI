@@ -1,8 +1,9 @@
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 import { NextRequest, NextResponse } from 'next/server'
-import { sql, updateUserWatchlist, getUserWatchlist, updateAutoAnalyzePaused, type User } from '@/lib/db'
+import { updateUserWatchlist, getUserWatchlist, updateAutoAnalyzePaused } from '@/lib/db'
 import { DEFAULT_WATCHLIST } from '@/lib/pairs'
+import { getExactAdminUser } from '@/lib/admin-access'
 
 interface TgMessage {
   text?: string
@@ -49,15 +50,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true })
   }
 
-  const adminEmail = process.env.ADMIN_EMAILS?.split(',')[0]?.trim()
-  if (!adminEmail) return NextResponse.json({ ok: false, error: 'ADMIN_EMAILS not set' })
-
-  const users = await sql`SELECT * FROM users WHERE email = ${adminEmail} LIMIT 1`
-  if (!users.length) {
+  const user = await getExactAdminUser()
+  if (!user) {
     await reply(chatId, '❌ Администратор не найден в БД. Зарегистрируйтесь на сайте.')
     return NextResponse.json({ ok: true })
   }
-  const user   = users[0] as User
   const userId = Number(user.id)
   const isPaused = Boolean(user.auto_analyze_paused)
 

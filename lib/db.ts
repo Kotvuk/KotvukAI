@@ -39,6 +39,22 @@ export interface Signal {
   created_at: string
 }
 
+export interface AdminStrategySignal {
+  id: number
+  owner_firebase_uid: string
+  strategy_id: string
+  strategy_version: string
+  symbol: string
+  timeframe: string
+  direction: 'LONG' | 'SHORT'
+  closed_candle_at: string
+  entry_open_at: string
+  payload: Record<string, unknown>
+  telegram_claimed_at: string | null
+  telegram_sent_at: string | null
+  created_at: string
+}
+
 export interface Trade {
   id: number
   user_id: number
@@ -58,6 +74,7 @@ export interface Trade {
   pnl_pct: number | null
   exit_price: number | null
   timeframe: string | null
+  signal_id: number | null
   closed_at: string | null
   created_at: string
 }
@@ -167,6 +184,15 @@ export async function getUserByFirebaseUid(uid: string): Promise<User | null> {
   return (rows[0] as User) || null
 }
 
+export async function updateUserEmailFromFirebase(userId: number, email: string): Promise<User> {
+  const rows = await sql`
+    UPDATE users SET email = ${email}
+    WHERE id = ${userId}
+    RETURNING *
+  `
+  return rows[0] as User
+}
+
 export async function getUserById(id: number): Promise<User | null> {
   const rows = await sql`SELECT * FROM users WHERE id = ${id} LIMIT 1`
   return (rows[0] as User) || null
@@ -241,6 +267,100 @@ export async function saveSignal(userId: number, data: Partial<Signal>) {
     ) RETURNING *
   `
   return rows[0] as Signal
+}
+
+export async function saveAdminStrategySignal(data: {
+  ownerFirebaseUid: string
+  strategyId: string
+  strategyVersion: string
+  symbol: string
+  timeframe: string
+  direction: 'LONG' | 'SHORT'
+  closedCandleAt: string
+  entryOpenAt: string
+  payload: Record<string, unknown>
+}): Promise<{ signal: AdminStrategySignal; created: boolean }> {
+  const created = await sql`
+    INSERT INTO admin_strategy_signals (
+      owner_firebase_uid, strategy_id, strategy_version, symbol, timeframe,
+      direction, closed_candle_at, entry_open_at, payload
+    ) VALUES (
+      ${data.ownerFirebaseUid}, ${data.strategyId}, ${data.strategyVersion}, ${data.symbol}, ${data.timeframe},
+      ${data.direction}, ${data.closedCandleAt}, ${data.entryOpenAt}, ${JSON.stringify(data.payload)}
+    )
+    ON CONFLICT (owner_firebase_uid, strategy_id, strategy_version, symbol, timeframe, closed_candle_at)
+    DO NOTHING
+    RETURNING *
+  `
+  if (created[0]) return { signal: created[0] as AdminStrategySignal, created: true }
+
+  const existing = await sql`
+    SELECT * FROM admin_strategy_signals
+    WHERE owner_firebase_uid = ${data.ownerFirebaseUid}
+      AND strategy_id = ${data.strategyId}
+      AND strategy_version = ${data.strategyVersion}
+      AND symbol = ${data.symbol}
+      AND timeframe = ${data.timeframe}
+      AND closed_candle_at = ${data.closedCandleAt}
+    LIMIT 1
+  `
+  if (!existing[0]) throw new Error('Admin strategy signal was not persisted')
+  return { signal: existing[0] as AdminStrategySignal, created: false }
+}
+
+export async function claimAdminStrategySignalTelegram(id: number, ownerFirebaseUid: string): Promise<AdminStrategySignal | null> {
+  const rows = await sql`
+    UPDATE admin_strategy_signals
+    SET telegram_claimed_at = NOW()
+    WHERE id = ${id}
+      AND owner_firebase_uid = ${ownerFirebaseUid}
+      AND telegram_sent_at IS NULL
+      AND (telegram_claimed_at IS NULL OR telegram_claimed_at < NOW() - INTERVAL '5 minutes')
+    RETURNING *
+  `
+  return (rows[0] as AdminStrategySignal) || null
+}
+
+export async function markAdminStrategySignalTelegramSent(id: number, ownerFirebaseUid: string): Promise<void> {
+  await sql`
+    UPDATE admin_strategy_signals
+    SET telegram_sent_at = NOW(), telegram_claimed_at = NULL
+    WHERE id = ${id} AND owner_firebase_uid = ${ownerFirebaseUid}
+  `
+}
+
+export async function releaseAdminStrategySignalTelegram(id: number, ownerFirebaseUid: string): Promise<void> {
+  await sql`
+    UPDATE admin_strategy_signals
+    SET telegram_claimed_at = NULL
+    WHERE id = ${id}
+      AND owner_firebase_uid = ${ownerFirebaseUid}
+      AND telegram_sent_at IS NULL
+  `
+}
+
+export async function getAdminStrategySignals(ownerFirebaseUid: string, strategyId: string, limit = 30): Promise<AdminStrategySignal[]> {
+  const rows = await sql`
+    SELECT * FROM admin_strategy_signals
+    WHERE owner_firebase_uid = ${ownerFirebaseUid}
+      AND strategy_id = ${strategyId}
+    ORDER BY closed_candle_at DESC
+    LIMIT ${limit}
+  `
+  return rows as AdminStrategySignal[]
+}
+
+export async function getUndeliveredAdminStrategySignals(ownerFirebaseUid: string, strategyId: string, limit = 30): Promise<AdminStrategySignal[]> {
+  const rows = await sql`
+    SELECT * FROM admin_strategy_signals
+    WHERE owner_firebase_uid = ${ownerFirebaseUid}
+      AND strategy_id = ${strategyId}
+      AND telegram_sent_at IS NULL
+      AND created_at > NOW() - INTERVAL '7 days'
+    ORDER BY closed_candle_at ASC
+    LIMIT ${limit}
+  `
+  return rows as AdminStrategySignal[]
 }
 
 export async function getSignals(userId: number, limit = 100, offset = 0): Promise<Signal[]> {
@@ -362,12 +482,12 @@ export async function getTradeById(id: number, userId: number): Promise<Trade | 
 export async function createTrade(userId: number, data: Partial<Trade>): Promise<Trade> {
   const rows = await sql`
     INSERT INTO trades (user_id, pair, direction, order_type, amount, entry_price, tp_price, sl_price,
-                        leverage, account_type, status, limit_price, expires_at, timeframe)
+                        leverage, account_type, status, limit_price, expires_at, timeframe, signal_id)
     VALUES (${userId}, ${data.pair!}, ${data.direction!}, ${data.order_type ?? 'market'},
             ${data.amount!}, ${data.entry_price ?? null}, ${data.tp_price ?? null},
             ${data.sl_price ?? null}, ${data.leverage ?? 1}, ${data.account_type ?? 'user'},
             ${data.status ?? 'open'}, ${data.limit_price ?? null}, ${data.expires_at ?? null},
-            ${data.timeframe ?? null})
+            ${data.timeframe ?? null}, ${data.signal_id ?? null})
     RETURNING *
   `
   return rows[0] as Trade
@@ -603,7 +723,7 @@ export async function adjustBalance(userId: number, delta: number): Promise<numb
 }
 
 export async function updateUserSettings(userId: number, data: {
-  nickname?: string; email?: string; lang?: string
+  nickname?: string; lang?: string
   ai_max_leverage?: number
   ai_balance?: number; ai_trade_amount?: number
   signal_direction?: string
@@ -611,7 +731,6 @@ export async function updateUserSettings(userId: number, data: {
   await sql`
     UPDATE users SET
       nickname          = COALESCE(${data.nickname ?? null}, nickname),
-      email             = COALESCE(${data.email ?? null}, email),
       lang              = COALESCE(${data.lang ?? null}, lang),
       ai_max_leverage   = COALESCE(${data.ai_max_leverage ?? null}, ai_max_leverage),
       ai_balance        = COALESCE(${data.ai_balance ?? null}, ai_balance),
@@ -853,6 +972,24 @@ export async function initDB() {
     )
   `
   await sql`
+    CREATE TABLE IF NOT EXISTS admin_strategy_signals (
+      id SERIAL PRIMARY KEY,
+      owner_firebase_uid TEXT NOT NULL,
+      strategy_id TEXT NOT NULL,
+      strategy_version TEXT NOT NULL,
+      symbol TEXT NOT NULL,
+      timeframe TEXT NOT NULL,
+      direction TEXT NOT NULL,
+      closed_candle_at TIMESTAMPTZ NOT NULL,
+      entry_open_at TIMESTAMPTZ NOT NULL,
+      payload JSONB NOT NULL,
+      telegram_claimed_at TIMESTAMPTZ,
+      telegram_sent_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      UNIQUE(owner_firebase_uid, strategy_id, strategy_version, symbol, timeframe, closed_candle_at)
+    )
+  `
+  await sql`
     CREATE TABLE IF NOT EXISTS trades (
       id SERIAL PRIMARY KEY,
       user_id INTEGER REFERENCES users(id),
@@ -868,6 +1005,7 @@ export async function initDB() {
       limit_price NUMERIC,
       expires_at TIMESTAMPTZ,
       account_type TEXT DEFAULT 'user',
+      signal_id INTEGER,
       pnl NUMERIC,
       pnl_pct NUMERIC,
       closed_at TIMESTAMPTZ,
@@ -879,6 +1017,7 @@ export async function initDB() {
   await sql`ALTER TABLE trades ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ`
   await sql`ALTER TABLE trades ADD COLUMN IF NOT EXISTS exit_price NUMERIC`
   await sql`ALTER TABLE trades ADD COLUMN IF NOT EXISTS timeframe TEXT`
+  await sql`ALTER TABLE trades ADD COLUMN IF NOT EXISTS signal_id INTEGER`
   await sql`
     CREATE TABLE IF NOT EXISTS chart_drawings (
       id SERIAL PRIMARY KEY,

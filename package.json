@@ -11,7 +11,10 @@
     "electron:dev": "electron .",
     "electron:build": "next build && electron-builder build --win --x64",
     "electron:build:dir": "next build && electron-builder build --win --x64 --dir",
+    "aroon:shadow": "tsx scripts/aroon-shadow.ts",
     "test": "playwright test",
+    "test:aroon": "tsx --test tests/unit/aroon-shadow.test.ts",
+    "test:admin-aroon": "tsx --test tests/unit/admin-aroon.test.ts",
     "test:ui": "playwright test --ui",
     "test:report": "playwright show-report"
   },

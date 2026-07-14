@@ -2,6 +2,7 @@ export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 import { NextRequest, NextResponse } from 'next/server'
 import { getAllPendingSignals, getAllPendingTrades, getAllOpenTrades, expireOldSignals, setSignalOutcome, activateTrade, cancelTrade, closeTrade, adjustBalance, createNotification, getUserById, normalizeTf, getMarketTrend, sql } from '@/lib/db'
+import { calculateAroonTradeExit, formatAroonTradeExitMessage, formatAroonTradeExitNotification, isAroonAutoTrade } from '@/lib/aroon-admin'
 import { sendTelegram, sendTelegramToUser } from '@/lib/telegram'
 
 const INTERVAL_MS: Record<string, number> = {
@@ -263,7 +264,7 @@ export async function GET(req: NextRequest) {
       const [sym, interval] = key.split('|')
       const group    = bySymbolTf[key]
       const candleMs = INTERVAL_MS[interval] ?? HOUR_MS
-      const oldestMs = Math.min(...group.map(t => new Date(t.created_at).getTime()))
+      const oldestMs = Math.min(...group.map(t => new Date(t.entry_open_at || t.created_at).getTime()))
       const { candles, startMs } = await fetchCandles(sym, oldestMs, interval)
       if (!candles.length) continue
 
@@ -277,7 +278,7 @@ export async function GET(req: NextRequest) {
         const isLong = trade.direction === 'long'
         if (!Number.isFinite(tp) || !Number.isFinite(sl) || !Number.isFinite(entry)) continue
 
-        const tradeStartMs = new Date(trade.created_at).getTime()
+        const tradeStartMs = new Date(trade.entry_open_at || trade.created_at).getTime()
         const startIdx     = Math.max(0, Math.floor((tradeStartMs - startMs) / candleMs))
         const slice        = candles.slice(startIdx)
         if (!slice.length) continue
@@ -286,11 +287,21 @@ export async function GET(req: NextRequest) {
         if (!hit) continue
 
         const hitPrice = hit === 'tp' ? tp : sl
+        const aroonTrade = isAroonAutoTrade(trade)
+        const aroonExit = aroonTrade
+          ? calculateAroonTradeExit({
+              direction: isLong ? 'LONG' : 'SHORT',
+              entryPrice: entry,
+              amount,
+              leverage: lev,
+            }, hitPrice)
+          : null
         const diff     = isLong ? hitPrice - entry : entry - hitPrice
-        const pnlPct   = parseFloat(((diff / entry) * lev * 100).toFixed(2))
-        const pnlUsd   = parseFloat(((amount * pnlPct) / 100).toFixed(2))
+        const pnlPct   = aroonExit ? aroonExit.pnlPct : parseFloat(((diff / entry) * lev * 100).toFixed(2))
+        const pnlUsd   = aroonExit ? aroonExit.pnlUsd : parseFloat(((amount * pnlPct) / 100).toFixed(2))
+        const exitPrice = aroonExit ? aroonExit.executedExitPrice : hitPrice
 
-        const wasClosed = await closeTrade(trade.id, trade.user_id, pnlUsd, pnlPct, hitPrice)
+        const wasClosed = await closeTrade(trade.id, trade.user_id, pnlUsd, pnlPct, exitPrice)
         if (!wasClosed) continue
 
         if (trade.account_type === 'ai') {
@@ -302,14 +313,34 @@ export async function GET(req: NextRequest) {
         const usdStr  = pnlUsd >= 0 ? `+$${pnlUsd.toFixed(2)}` : `-$${Math.abs(pnlUsd).toFixed(2)}`
         const hitPriceStr = hitPrice.toFixed(entry >= 100 ? 2 : 4)
         const entryStr    = entry.toFixed(entry >= 100 ? 2 : 4)
-        const msg    = `${emoji} <b>AUTO ${trade.direction.toUpperCase()} ${trade.pair}</b> × ${trade.leverage}x\n`
-          + `Entry: $${entryStr} → ${hit === 'tp' ? 'TP' : 'SL'}: $${hitPriceStr}\n`
-          + `Result: <b>${pnlStr}</b> (${usdStr})`
+        const msg = aroonTrade
+          ? formatAroonTradeExitMessage({
+              symbol: trade.pair.replace('/', ''),
+              direction: trade.direction,
+              entryPrice: entry,
+              triggerPrice: hitPrice,
+              executedExitPrice: exitPrice,
+              hit,
+              pnlPct,
+              pnlUsd,
+              leverage: lev,
+            })
+          : `${emoji} <b>AUTO ${trade.direction.toUpperCase()} ${trade.pair}</b> × ${trade.leverage}x\n`
+            + `Entry: $${entryStr} → ${hit === 'tp' ? 'TP' : 'SL'}: $${hitPriceStr}\n`
+            + `Result: <b>${pnlStr}</b> (${usdStr})`
 
         const tgChatId = await getTgChatId(trade.user_id)
+        const telegramDelivery = aroonTrade
+          ? (tgChatId ? sendTelegramToUser(tgChatId, msg) : Promise.resolve())
+          : (tgChatId ? sendTelegramToUser(tgChatId, msg) : sendTelegram(msg))
         await Promise.allSettled([
-          tgChatId ? sendTelegramToUser(tgChatId, msg) : sendTelegram(msg),
-          createNotification(trade.user_id, `${emoji} AUTO ${trade.direction.toUpperCase()} ${trade.pair} — ${hit === 'tp' ? 'TP' : 'SL'} (${pnlStr})`),
+          telegramDelivery,
+          createNotification(
+            trade.user_id,
+            aroonTrade
+              ? formatAroonTradeExitNotification(trade.pair.replace('/', ''), trade.direction, hit, pnlPct)
+              : `${emoji} AUTO ${trade.direction.toUpperCase()} ${trade.pair} — ${hit === 'tp' ? 'TP' : 'SL'} (${pnlStr})`,
+          ),
         ])
 
         if (hit === 'tp') tradesClosedTp++

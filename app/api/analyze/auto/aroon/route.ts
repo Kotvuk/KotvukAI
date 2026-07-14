@@ -5,33 +5,48 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getExactAdminUser, hasBearerSecret } from '@/lib/admin-access'
 import {
   AROON_ADMIN_STRATEGY_ID,
+  AROON_AUTO_TRADE_CONFIG,
   AROON_LIVE_SYMBOLS,
+  createAroonTradePlan,
   createAroonSignalPayload,
   formatAroonNotification,
   formatAroonTelegramMessage,
   isActionableAroonResult,
   parseAroonFuturesKlines,
+  type AroonTradeExecutionStatus,
 } from '@/lib/aroon-admin'
 import { AROON_SHADOW_CONFIG, evaluateAroonShadow, type AroonShadowResult } from '@/lib/aroon-shadow'
 import {
   claimAdminStrategySignalTelegram,
   createNotification,
+  createAdminStrategyTradeIfEligible,
   getUndeliveredAdminStrategySignals,
+  initDB,
   markAdminStrategySignalTelegramSent,
   releaseAdminStrategySignalTelegram,
   saveAdminStrategySignal,
-  initDB,
+  updateAdminStrategySignalPayload,
 } from '@/lib/db'
 import { sendTelegramToUser } from '@/lib/telegram'
 
-async function evaluateSymbol(symbol: string, asOfMs: number): Promise<AroonShadowResult> {
+interface EvaluatedAroonSymbol {
+  symbol: string
+  result: AroonShadowResult
+  rawEntryPrice: number | null
+}
+
+async function evaluateSymbol(symbol: string, asOfMs: number): Promise<EvaluatedAroonSymbol> {
   const response = await fetch(
     `https://fapi.binance.com/fapi/v1/klines?symbol=${symbol}&interval=1h&limit=650`,
     { cache: 'no-store', signal: AbortSignal.timeout(12_000) },
   )
   if (!response.ok) throw new Error(`Binance kline request failed for ${symbol}: ${response.status}`)
   const candles = parseAroonFuturesKlines(await response.json())
-  return evaluateAroonShadow({ candles, asOfMs, config: AROON_SHADOW_CONFIG })
+  const result = evaluateAroonShadow({ candles, asOfMs, config: AROON_SHADOW_CONFIG })
+  const entryCandle = isActionableAroonResult(result)
+    ? candles.find(candle => candle.openTime === result.entryOpenMs)
+    : undefined
+  return { symbol, result, rawEntryPrice: entryCandle?.open ?? null }
 }
 
 function getStoredTelegramMessage(payload: Record<string, unknown>): string | null {
@@ -60,13 +75,16 @@ export async function POST(req: NextRequest) {
   if (admin.auto_analyze_paused) return NextResponse.json({ ok: true, paused: true })
 
   const asOfMs = Date.now()
-  const settled = await Promise.allSettled(AROON_LIVE_SYMBOLS.map(async symbol => {
-    const result = await evaluateSymbol(symbol, asOfMs)
-    if (!isActionableAroonResult(result)) return false
-    const payload = {
-      ...createAroonSignalPayload(result),
-      telegramMessage: formatAroonTelegramMessage(symbol, result),
-    }
+  const settled = await Promise.allSettled(AROON_LIVE_SYMBOLS.map(symbol => evaluateSymbol(symbol, asOfMs)))
+  let signalsCreated = 0
+  let tradesCreated = 0
+  let tradesSkipped = 0
+
+  for (const item of settled) {
+    if (item.status !== 'fulfilled' || !isActionableAroonResult(item.value.result)) continue
+    const { symbol, result, rawEntryPrice } = item.value
+    const plan = createAroonTradePlan(result, rawEntryPrice)
+    const initialPayload = createAroonSignalPayload(result, plan)
     const saved = await saveAdminStrategySignal({
       ownerFirebaseUid: admin.firebase_uid,
       strategyId: AROON_ADMIN_STRATEGY_ID,
@@ -76,11 +94,46 @@ export async function POST(req: NextRequest) {
       direction: result.direction,
       closedCandleAt: new Date(result.asOfCandleCloseMs).toISOString(),
       entryOpenAt: new Date(result.entryOpenMs).toISOString(),
-      payload,
+      payload: initialPayload,
     })
-    if (saved.created) await createNotification(admin.id, formatAroonNotification(symbol, result))
-    return saved.created
-  }))
+    let executionStatus: AroonTradeExecutionStatus = rawEntryPrice === null ? 'missing_entry_price' : 'entry_window_closed'
+    let tradeId: number | null = null
+    if (plan) {
+      try {
+        const execution = await createAdminStrategyTradeIfEligible({
+          signalId: saved.signal.id,
+          ownerFirebaseUid: admin.firebase_uid,
+          userId: admin.id,
+          strategyId: AROON_ADMIN_STRATEGY_ID,
+          pair: symbol.endsWith('USDT') ? `${symbol.slice(0, -4)}/USDT` : symbol,
+          direction: result.direction,
+          amount: plan.amount,
+          entryPrice: plan.entryPrice,
+          takeProfitPrice: plan.takeProfitPrice,
+          stopLossPrice: plan.stopLossPrice,
+          leverage: plan.leverage,
+          entryOpenAt: new Date(plan.entryOpenMs).toISOString(),
+          maxConcurrentTrades: AROON_AUTO_TRADE_CONFIG.maxConcurrentTrades,
+        })
+        executionStatus = execution.status
+        tradeId = execution.trade?.id ?? null
+      } catch {
+        executionStatus = 'unavailable'
+      }
+    }
+    const payload = {
+      ...initialPayload,
+      execution: { status: executionStatus, tradeId },
+      telegramMessage: formatAroonTelegramMessage(symbol, result, plan, executionStatus),
+    }
+    await updateAdminStrategySignalPayload(saved.signal.id, admin.firebase_uid, payload)
+    if (saved.created || executionStatus === 'created') {
+      await createNotification(admin.id, formatAroonNotification(symbol, result, executionStatus))
+    }
+    if (saved.created) signalsCreated += 1
+    if (executionStatus === 'created') tradesCreated += 1
+    if (executionStatus !== 'created' && executionStatus !== 'duplicate') tradesSkipped += 1
+  }
 
   const undelivered = await getUndeliveredAdminStrategySignals(admin.firebase_uid, AROON_ADMIN_STRATEGY_ID)
   let delivered = 0
@@ -99,6 +152,13 @@ export async function POST(req: NextRequest) {
   }
 
   const failures = settled.filter(item => item.status === 'rejected').length
-  const created = settled.filter(item => item.status === 'fulfilled' && item.value).length
-  return NextResponse.json({ ok: true, scanned: AROON_LIVE_SYMBOLS.length, created, delivered, failures })
+  return NextResponse.json({
+    ok: true,
+    scanned: AROON_LIVE_SYMBOLS.length,
+    signalsCreated,
+    tradesCreated,
+    tradesSkipped,
+    delivered,
+    failures,
+  })
 }

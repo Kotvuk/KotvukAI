@@ -3,7 +3,7 @@ export const maxDuration = 60
 import { NextRequest, NextResponse } from 'next/server'
 import { fullAnalysis, calcMarketData, type Candle } from '@/lib/analysis'
 import { calcEnhancedSMC } from '@/lib/smc'
-import { sql, saveSignal, createTrade, createNotification, getUserWatchlist, getSignalsForPair, getGlobalLossPatterns, getPairTier, adjustBalance, type User } from '@/lib/db'
+import { sql, saveSignal, createAiTradeWithReservedBalance, createNotification, getUserWatchlist, getSignalsForPair, getGlobalLossPatterns, getPairTier, type User } from '@/lib/db'
 import { sendTelegram, sendTelegramToUser } from '@/lib/telegram'
 import { DEFAULT_WATCHLIST, BAD_PAIRS } from '@/lib/pairs'
 import { getExactAdminUser } from '@/lib/admin-access'
@@ -260,7 +260,7 @@ async function analyzeOne(
         } catch {}
       }
 
-      await createTrade(userId, {
+      const createdTrade = await createAiTradeWithReservedBalance(userId, {
         pair:        pairFmt,
         direction:   final.verdict.toLowerCase() as 'long' | 'short',
         order_type:  isLimit ? 'limit' : 'market',
@@ -275,7 +275,7 @@ async function analyzeOne(
         expires_at:  isLimit ? expiresAt.toISOString() : null,
         timeframe:   interval,
       })
-      await adjustBalance(userId, -tradeAmount)
+      if (!createdTrade) return { ok: true, verdict: final.verdict, confidence: final.confidence }
 
       const dir   = final.verdict === 'LONG' ? '📈' : '📉'
       const prec  = (final.entry_price ?? 0) >= 100 ? 2 : 4

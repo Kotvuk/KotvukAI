@@ -49,6 +49,8 @@ export interface AdminStrategySignal {
   direction: 'LONG' | 'SHORT'
   closed_candle_at: string
   entry_open_at: string
+  trade_id: number | null
+  trade_status?: Trade['status'] | null
   payload: Record<string, unknown>
   telegram_claimed_at: string | null
   telegram_sent_at: string | null
@@ -75,6 +77,9 @@ export interface Trade {
   exit_price: number | null
   timeframe: string | null
   signal_id: number | null
+  strategy_id: string | null
+  strategy_signal_id: number | null
+  entry_open_at: string | null
   closed_at: string | null
   created_at: string
 }
@@ -308,6 +313,123 @@ export async function saveAdminStrategySignal(data: {
   return { signal: existing[0] as AdminStrategySignal, created: false }
 }
 
+export async function updateAdminStrategySignalPayload(id: number, ownerFirebaseUid: string, payload: Record<string, unknown>): Promise<AdminStrategySignal | null> {
+  const rows = await sql`
+    UPDATE admin_strategy_signals
+    SET payload = ${JSON.stringify(payload)}
+    WHERE id = ${id} AND owner_firebase_uid = ${ownerFirebaseUid}
+    RETURNING *
+  `
+  return (rows[0] as AdminStrategySignal) || null
+}
+
+export async function createAdminStrategyTradeIfEligible(data: {
+  signalId: number
+  ownerFirebaseUid: string
+  userId: number
+  strategyId: string
+  pair: string
+  direction: 'LONG' | 'SHORT'
+  amount: number
+  entryPrice: number
+  takeProfitPrice: number
+  stopLossPrice: number
+  leverage: number
+  entryOpenAt: string
+  maxConcurrentTrades: number
+}): Promise<{ trade: Trade | null; status: 'created' | 'duplicate' | 'capacity' | 'insufficient_balance' | 'unavailable' }> {
+  const existing = await sql`
+    SELECT * FROM trades
+    WHERE strategy_id = ${data.strategyId} AND strategy_signal_id = ${data.signalId}
+    LIMIT 1
+  `
+  if (existing[0]) {
+    const trade = existing[0] as Trade
+    await sql`
+      UPDATE admin_strategy_signals
+      SET trade_id = ${trade.id}
+      WHERE id = ${data.signalId} AND owner_firebase_uid = ${data.ownerFirebaseUid}
+    `
+    return { trade, status: 'duplicate' }
+  }
+
+  const direction = data.direction.toLowerCase() as 'long' | 'short'
+  const [, rows] = await sql.transaction(tx => [
+    tx`SELECT pg_advisory_xact_lock(hashtext(${`ai-balance:${data.userId}`}))`,
+    tx`
+    WITH eligible AS (
+      SELECT signal.id
+      FROM admin_strategy_signals signal
+      JOIN users user_row ON user_row.id = ${data.userId} AND user_row.firebase_uid = ${data.ownerFirebaseUid}
+      WHERE signal.id = ${data.signalId}
+        AND signal.owner_firebase_uid = ${data.ownerFirebaseUid}
+        AND signal.strategy_id = ${data.strategyId}
+        AND signal.trade_id IS NULL
+        AND COALESCE(user_row.ai_balance, 0) >= ${data.amount}
+        AND (
+          SELECT COUNT(*) FROM trades active_trade
+          WHERE active_trade.user_id = ${data.userId}
+            AND active_trade.account_type = 'ai'
+            AND active_trade.strategy_id = ${data.strategyId}
+            AND active_trade.status IN ('open', 'pending')
+        ) < ${data.maxConcurrentTrades}
+    ), debited AS (
+      UPDATE users
+      SET ai_balance = COALESCE(ai_balance, 0) - ${data.amount}
+      WHERE id = ${data.userId}
+        AND COALESCE(ai_balance, 0) >= ${data.amount}
+        AND EXISTS (SELECT 1 FROM eligible)
+      RETURNING id
+    ), created AS (
+      INSERT INTO trades (
+        user_id, pair, direction, order_type, amount, entry_price, tp_price, sl_price,
+        leverage, account_type, status, timeframe, strategy_id, strategy_signal_id, entry_open_at
+      )
+      SELECT
+        ${data.userId}, ${data.pair}, ${direction}, 'market', ${data.amount}, ${data.entryPrice}, ${data.takeProfitPrice}, ${data.stopLossPrice},
+        ${data.leverage}, 'ai', 'open', '1h', ${data.strategyId}, ${data.signalId}, ${data.entryOpenAt}
+      FROM debited
+      RETURNING *
+    ), linked AS (
+      UPDATE admin_strategy_signals
+      SET trade_id = (SELECT id FROM created)
+      WHERE id = ${data.signalId}
+        AND owner_firebase_uid = ${data.ownerFirebaseUid}
+        AND EXISTS (SELECT 1 FROM created)
+      RETURNING id
+    )
+    SELECT * FROM created
+    `,
+  ])
+  if (rows[0]) return { trade: rows[0] as Trade, status: 'created' }
+
+  const stateRows = await sql`
+    SELECT
+      signal.trade_id,
+      COALESCE(user_row.ai_balance, 0)::float AS balance,
+      (
+        SELECT COUNT(*) FROM trades active_trade
+        WHERE active_trade.user_id = ${data.userId}
+          AND active_trade.account_type = 'ai'
+          AND active_trade.strategy_id = ${data.strategyId}
+          AND active_trade.status IN ('open', 'pending')
+      )::int AS active_count
+    FROM admin_strategy_signals signal
+    JOIN users user_row ON user_row.id = ${data.userId}
+    WHERE signal.id = ${data.signalId}
+      AND signal.owner_firebase_uid = ${data.ownerFirebaseUid}
+    LIMIT 1
+  `
+  const state = stateRows[0] as { trade_id?: number | null; balance?: number; active_count?: number } | undefined
+  if (state?.trade_id) {
+    const linkedTrade = await sql`SELECT * FROM trades WHERE id = ${state.trade_id} LIMIT 1`
+    if (linkedTrade[0]) return { trade: linkedTrade[0] as Trade, status: 'duplicate' }
+  }
+  if (Number(state?.balance ?? 0) < data.amount) return { trade: null, status: 'insufficient_balance' }
+  if (Number(state?.active_count ?? 0) >= data.maxConcurrentTrades) return { trade: null, status: 'capacity' }
+  return { trade: null, status: 'unavailable' }
+}
+
 export async function claimAdminStrategySignalTelegram(id: number, ownerFirebaseUid: string): Promise<AdminStrategySignal | null> {
   const rows = await sql`
     UPDATE admin_strategy_signals
@@ -341,10 +463,12 @@ export async function releaseAdminStrategySignalTelegram(id: number, ownerFireba
 
 export async function getAdminStrategySignals(ownerFirebaseUid: string, strategyId: string, limit = 30): Promise<AdminStrategySignal[]> {
   const rows = await sql`
-    SELECT * FROM admin_strategy_signals
-    WHERE owner_firebase_uid = ${ownerFirebaseUid}
-      AND strategy_id = ${strategyId}
-    ORDER BY closed_candle_at DESC
+    SELECT signal.*, trade.status AS trade_status
+    FROM admin_strategy_signals signal
+    LEFT JOIN trades trade ON trade.id = signal.trade_id
+    WHERE signal.owner_firebase_uid = ${ownerFirebaseUid}
+      AND signal.strategy_id = ${strategyId}
+    ORDER BY signal.closed_candle_at DESC
     LIMIT ${limit}
   `
   return rows as AdminStrategySignal[]
@@ -491,6 +615,48 @@ export async function createTrade(userId: number, data: Partial<Trade>): Promise
     RETURNING *
   `
   return rows[0] as Trade
+}
+
+export async function createAiTradeWithReservedBalance(userId: number, data: Partial<Trade>): Promise<Trade | null> {
+  const amount = Number(data.amount)
+  if (!Number.isFinite(amount) || amount <= 0) return null
+
+  const [, rows] = await sql.transaction(tx => [
+    tx`SELECT pg_advisory_xact_lock(hashtext(${`ai-balance:${userId}`}))`,
+    tx`
+    WITH eligible AS (
+      SELECT user_row.id
+      FROM users user_row
+      WHERE user_row.id = ${userId}
+        AND COALESCE(user_row.ai_balance, 0) >= ${amount}
+        AND NOT EXISTS (
+          SELECT 1 FROM trades active_trade
+          WHERE active_trade.user_id = ${userId}
+            AND active_trade.pair = ${data.pair!}
+            AND active_trade.account_type = 'ai'
+            AND active_trade.status IN ('pending', 'open')
+        )
+    ), debited AS (
+      UPDATE users
+      SET ai_balance = COALESCE(ai_balance, 0) - ${amount}
+      WHERE id = (SELECT id FROM eligible)
+        AND COALESCE(ai_balance, 0) >= ${amount}
+      RETURNING id
+    ), created AS (
+      INSERT INTO trades (user_id, pair, direction, order_type, amount, entry_price, tp_price, sl_price,
+                          leverage, account_type, status, limit_price, expires_at, timeframe, signal_id)
+      SELECT ${userId}, ${data.pair!}, ${data.direction!}, ${data.order_type ?? 'market'},
+             ${amount}, ${data.entry_price ?? null}, ${data.tp_price ?? null},
+             ${data.sl_price ?? null}, ${data.leverage ?? 1}, 'ai',
+             ${data.status ?? 'open'}, ${data.limit_price ?? null}, ${data.expires_at ?? null},
+             ${data.timeframe ?? null}, ${data.signal_id ?? null}
+      FROM debited
+      RETURNING *
+    )
+    SELECT * FROM created
+    `,
+  ])
+  return (rows[0] as Trade) || null
 }
 
 export async function updateTrade(id: number, userId: number, data: { tp_price?: number; sl_price?: number }) {
@@ -982,6 +1148,7 @@ export async function initDB() {
       direction TEXT NOT NULL,
       closed_candle_at TIMESTAMPTZ NOT NULL,
       entry_open_at TIMESTAMPTZ NOT NULL,
+      trade_id INTEGER,
       payload JSONB NOT NULL,
       telegram_claimed_at TIMESTAMPTZ,
       telegram_sent_at TIMESTAMPTZ,
@@ -989,6 +1156,7 @@ export async function initDB() {
       UNIQUE(owner_firebase_uid, strategy_id, strategy_version, symbol, timeframe, closed_candle_at)
     )
   `
+  await sql`ALTER TABLE admin_strategy_signals ADD COLUMN IF NOT EXISTS trade_id INTEGER`
   await sql`
     CREATE TABLE IF NOT EXISTS trades (
       id SERIAL PRIMARY KEY,
@@ -1006,6 +1174,9 @@ export async function initDB() {
       expires_at TIMESTAMPTZ,
       account_type TEXT DEFAULT 'user',
       signal_id INTEGER,
+      strategy_id TEXT,
+      strategy_signal_id INTEGER,
+      entry_open_at TIMESTAMPTZ,
       pnl NUMERIC,
       pnl_pct NUMERIC,
       closed_at TIMESTAMPTZ,
@@ -1018,6 +1189,18 @@ export async function initDB() {
   await sql`ALTER TABLE trades ADD COLUMN IF NOT EXISTS exit_price NUMERIC`
   await sql`ALTER TABLE trades ADD COLUMN IF NOT EXISTS timeframe TEXT`
   await sql`ALTER TABLE trades ADD COLUMN IF NOT EXISTS signal_id INTEGER`
+  await sql`ALTER TABLE trades ADD COLUMN IF NOT EXISTS strategy_id TEXT`
+  await sql`ALTER TABLE trades ADD COLUMN IF NOT EXISTS strategy_signal_id INTEGER`
+  await sql`ALTER TABLE trades ADD COLUMN IF NOT EXISTS entry_open_at TIMESTAMPTZ`
+  await sql`
+    CREATE UNIQUE INDEX IF NOT EXISTS trades_strategy_signal_unique
+    ON trades (strategy_id, strategy_signal_id)
+    WHERE strategy_id IS NOT NULL AND strategy_signal_id IS NOT NULL
+  `
+  await sql`
+    CREATE INDEX IF NOT EXISTS trades_active_strategy_idx
+    ON trades (user_id, strategy_id, status)
+  `
   await sql`
     CREATE TABLE IF NOT EXISTS chart_drawings (
       id SERIAL PRIMARY KEY,

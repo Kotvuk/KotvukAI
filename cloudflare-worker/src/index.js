@@ -16,7 +16,10 @@ function detectTfs() {
 
 export default {
   async scheduled(event, env, ctx) {
-    if (isWeekend()) return
+    if (isWeekend()) {
+      ctx.waitUntil(runAutoCheck(env, 'weekend'))
+      return
+    }
     ctx.waitUntil(runAnalysis(env, detectTfs()))
   },
 
@@ -38,6 +41,21 @@ export default {
   },
 }
 
+async function runAutoCheck(env, phase) {
+  const base = env.APP_URL.replace(/^\uFEFF/, '').trim().replace(/\/$/, '')
+  const secret = env.AUTO_ANALYZE_SECRET.replace(/^\uFEFF/, '').trim()
+  const autoCheckCall = { url: `${base}/api/signals/auto-check?secret=${secret}` }
+  const [autoCheckResult] = await Promise.allSettled([
+    fetch(autoCheckCall.url, { signal: AbortSignal.timeout(65_000) }).then(r => r.json()),
+  ])
+  return {
+    url: autoCheckCall.url.replace(secret, '***'),
+    phase,
+    ok: autoCheckResult.status === 'fulfilled',
+    result: autoCheckResult.status === 'fulfilled' ? autoCheckResult.value : String(autoCheckResult.reason),
+  }
+}
+
 async function runAnalysis(env, tfs) {
   const base   = env.APP_URL.replace(/^﻿/, '').trim().replace(/\/$/, '')
   const secret = env.AUTO_ANALYZE_SECRET.replace(/^﻿/, '').trim()
@@ -48,11 +66,21 @@ async function runAnalysis(env, tfs) {
       calls.push({ url: `${base}/api/analyze/auto?secret=${secret}&batch=${batch}&tf=${tf}` })
     }
   }
-  calls.push({ url: `${base}/api/signals/auto-check?secret=${secret}` })
+  const results = []
+
+  if (tfs.includes('1h')) results.push(await runAutoCheck(env, 'before_aroon'))
   if (tfs.includes('1h')) {
-    calls.push({
+    const aroonCall = {
       url: `${base}/api/analyze/auto/aroon`,
       init: { method: 'POST', headers: { authorization: `Bearer ${secret}` } },
+    }
+    const [aroonResult] = await Promise.allSettled([
+      fetch(aroonCall.url, { ...aroonCall.init, signal: AbortSignal.timeout(65_000) }).then(r => r.json()),
+    ])
+    results.push({
+      url: aroonCall.url.replace(secret, '***'),
+      ok: aroonResult.status === 'fulfilled',
+      result: aroonResult.status === 'fulfilled' ? aroonResult.value : String(aroonResult.reason),
     })
   }
 
@@ -60,9 +88,12 @@ async function runAnalysis(env, tfs) {
     calls.map(call => fetch(call.url, { ...call.init, signal: AbortSignal.timeout(65_000) }).then(r => r.json()))
   )
 
-  return settled.map((r, i) => ({
+  results.push(...settled.map((r, i) => ({
     url:    calls[i].url.replace(secret, '***'),
     ok:     r.status === 'fulfilled',
     result: r.status === 'fulfilled' ? r.value : String(r.reason),
-  }))
+  })))
+
+  results.push(await runAutoCheck(env, 'after_analysis'))
+  return results
 }

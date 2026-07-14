@@ -3,6 +3,9 @@ import test from 'node:test'
 import {
   AROON_ADMIN_STRATEGY_ID,
   AROON_ADMIN_STRATEGY_LABEL,
+  AROON_AUTO_TRADE_CONFIG,
+  calculateAroonTradeExit,
+  createAroonTradePlan,
   createAroonSignalPayload,
   formatAroonNotification,
   formatAroonTelegramMessage,
@@ -37,28 +40,65 @@ function signalResult(direction: 'LONG' | 'SHORT' | 'WAIT' = 'LONG'): AroonShado
   }
 }
 
+function assertClose(actual: number, expected: number): void {
+  assert.ok(Math.abs(actual - expected) < 1e-10, `${actual} is not close to ${expected}`)
+}
+
 test('parses Binance Futures klines into strict Aroon candles', () => {
   const candles = parseAroonFuturesKlines([[1, '10', '12', '9', '11', '100', 3]])
   assert.deepEqual(candles, [{ openTime: 1, open: 10, high: 12, low: 9, close: 11, closeTime: 3 }])
   assert.throws(() => parseAroonFuturesKlines([[1, '10']]))
 })
 
-test('formats the new method as observation-only, not an AUTO trade', () => {
+test('formats the new method as a labelled AI auto trade', () => {
   const result = signalResult()
-  const message = formatAroonTelegramMessage('BTCUSDT', result)
+  const plan = createAroonTradePlan(result, 100, result.entryOpenMs!)
+  assert.ok(plan)
+  const message = formatAroonTelegramMessage('BTCUSDT', result, plan, 'created')
   assert.ok(message.includes(AROON_ADMIN_STRATEGY_LABEL))
-  assert.match(message, /LONG BTC\/USDT/)
-  assert.match(message, /автосделка не создаётся/)
-  assert.doesNotMatch(message, /AUTO/)
-  assert.match(formatAroonNotification('BTCUSDT', result), /без автосделки/)
+  assert.match(message, /AUTO LONG BTC\/USDT/)
+  assert.match(message, /AI-автосделка открыта/)
+  assert.match(message, /SL 5\.0%/)
+  assert.doesNotMatch(message, /Режим наблюдения/)
+  assert.match(formatAroonNotification('BTCUSDT', result, 'created'), /AI-автосделка открыта/)
 })
 
-test('stores a distinct source payload for the Aroon method', () => {
-  const payload = createAroonSignalPayload(signalResult())
+test('stores a distinct auto-trade source payload for the Aroon method', () => {
+  const result = signalResult()
+  const plan = createAroonTradePlan(result, 100, result.entryOpenMs!)
+  assert.ok(plan)
+  const payload = createAroonSignalPayload(result, plan)
   const source = payload.source as Record<string, unknown>
   assert.equal(source.id, AROON_ADMIN_STRATEGY_ID)
   assert.equal(source.label, AROON_ADMIN_STRATEGY_LABEL)
-  assert.equal(source.mode, 'observation_only')
+  assert.equal(source.mode, 'auto_trade')
+  assert.equal((payload.trade as Record<string, unknown>).amount, AROON_AUTO_TRADE_CONFIG.amount)
+})
+
+test('uses the validated next-open, TP/SL, slippage and commission model', () => {
+  const longResult = signalResult('LONG')
+  const longPlan = createAroonTradePlan(longResult, 100, longResult.entryOpenMs!)
+  assert.ok(longPlan)
+  assertClose(longPlan.entryPrice, 100.03)
+  assertClose(longPlan.takeProfitPrice, 105.0315)
+  assertClose(longPlan.stopLossPrice, 95.0285)
+  const longExit = calculateAroonTradeExit(longPlan, longPlan.takeProfitPrice)
+  assert.ok(longExit.executedExitPrice < longPlan.takeProfitPrice)
+  assert.ok(longExit.pnlPct > 4.8 && longExit.pnlPct < 5)
+
+  const shortResult = signalResult('SHORT')
+  const shortPlan = createAroonTradePlan(shortResult, 100, shortResult.entryOpenMs!)
+  assert.ok(shortPlan)
+  assertClose(shortPlan.entryPrice, 99.97)
+  assertClose(shortPlan.takeProfitPrice, 94.9715)
+  assertClose(shortPlan.stopLossPrice, 104.9685)
+  const shortExit = calculateAroonTradeExit(shortPlan, shortPlan.stopLossPrice)
+  assert.ok(shortExit.executedExitPrice > shortPlan.stopLossPrice)
+  assert.ok(shortExit.pnlPct < -5)
+  assert.equal(
+    createAroonTradePlan(longResult, 100, longResult.entryOpenMs! + AROON_AUTO_TRADE_CONFIG.entryWindowMs + 1),
+    null,
+  )
 })
 
 test('accepts only ready actionable Aroon directions', () => {
